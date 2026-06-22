@@ -12,9 +12,9 @@ On load, **missing keys are added** with defaults and the file is rewritten (ser
 
 `BalancePreset` is applied **on every server start** when set to `natural`, `lush`, or `sparse`. It overwrites:
 
-`ReproduceAttemptsPerYear`, `ReproduceChance`, `MinFitness`, `DefaultSameSpeciesSpacing`, `DefaultOtherSpeciesSpacing`.
+`ReproduceAttemptsPerYear`, `ReproduceChance`, `MinFitness`, `DefaultSameSpeciesSpacing`, `DefaultOtherSpeciesSpacing`, `UseCalendarScaledSpread`, `UseSpeciesSpreadRates`.
 
-Use `"custom"` to keep your own spread values across restarts.
+All three named presets set `UseCalendarScaledSpread` and `UseSpeciesSpreadRates` to **true**. Use `"custom"` to keep your own spread values across restarts (in-game config UI also switches to `custom` when you edit any preset-controlled field).
 
 | Preset | Attempts/year | Chance | MinFitness | Spacing |
 |--------|---------------|--------|------------|---------|
@@ -30,6 +30,12 @@ Use `"custom"` to keep your own spread values across restarts.
 | Goal | Settings |
 |------|----------|
 | Slower spread everywhere | `"BalancePreset": "sparse"` or `custom` + lower `ReproduceAttemptsPerYear` / `ReproduceChance` |
+| Less “instant meadow” after harvest | Default maturation on; or `"GrowthHoursMultiplier": 0.5` for slower juvenile growth |
+| Instant mature spread (legacy feel) | `"EnableFlowerSpreadMaturation": false` |
+| Instant tallgrass height at spread | `"EnableTallgrassSpreadMaturation": false` |
+| Slower tallgrass establishment | Default maturation on; or `"GrowthHoursMultiplier": 0.5` (also slows flower juveniles) |
+| Spread scoring on main thread only | `"EnableBackgroundSpreadSolve": false` (terrestrial, mat, crowfoot; vines/mycelium always sync) |
+| Spread/worker debug logs | `"EnableReproduceTickProfiling": true` when registry is large |
 | No wild tree death | `"EnableTreeSenescence": false` (optionally `"EnableTreeAging": false` for no growth either) |
 | Treehouse-friendly | `"EnableTreeSenescence": false`; only natural `log-grown` trunks are in ecology — player `log-placed` builds are not |
 | Ecology only near players | `"OnlyActivateNearPlayers": true` (spread, stress, trees, **and** chunk scans) |
@@ -68,7 +74,12 @@ Types: `bool`, `int`, `float`, `double`, `string`.
 | `MinSpeciesReproduceIntervalDays` | double | 0 | Floor between attempts (calendar mode); 0 = none |
 | `MinSpeciesReproduceIntervalHours` | double | 0 | Floor between attempts (legacy mode only) |
 | `MaxFailedSurvivalChecks` | int | 5 | Failed survival checks before stress removal |
-| `GrowthHoursMultiplier` | float | 1 | **Not wired in code** — reserved; vanilla sapling growth unchanged |
+| `GrowthHoursMultiplier` | float | 1 | Juvenile flower maturation and tallgrass stage timer (higher = faster); see [`FLOWER_SPREAD_MATURATION.md`](FLOWER_SPREAD_MATURATION.md), [`TALLGRASS_SPREAD_MATURATION.md`](TALLGRASS_SPREAD_MATURATION.md) |
+| `EnableFlowerSpreadMaturation` | bool | true | Colonizer spread uses small juvenile blocks before mature registration |
+| `MaxPendingFlowerMaturationChecksPerTick` | int | 32 | Maturation commits per reproduce tick |
+| `EnableTallgrassSpreadMaturation` | bool | true | Spread places veryshort; promotion to environment target; spread opens at **half** target height (see [`TALLGRASS_SPREAD_MATURATION.md`](TALLGRASS_SPREAD_MATURATION.md)) |
+| `MaxPendingTallgrassPromotionChecksPerTick` | int | 32 | Establishing tallgrass promotion checks per reproduce tick |
+| `EventWakeRetryHours` | double | 6 | Event wake may pull spread retry forward by this many game hours (not during spawn cooldown) |
 | `StaggerReproduceAttempts` | bool | true | Random initial delay on registration to spread tick load |
 
 ### Spread — aquatic mats
@@ -156,7 +167,9 @@ Types: `bool`, `int`, `float`, `double`, `string`.
 |-----|------|---------|-------------|
 | `MaxPendingTreeChecksPerTick` | int | 12 | Mod-placed saplings polled until `log-grown` appears |
 | `EnableCyclicTreeDiscovery` | bool | true | Round-robin scan for new `log-grown` trunks after load |
-| `MaxTreeRescanColumnsPerTick` | int | 16 | Columns scanned per tick for cyclic discovery |
+| `MaxTreeRescanColumnsPerTick` | int | 16 | Columns scanned per tick for cyclic tree discovery |
+| `EnableCyclicFloraDiscovery` | bool | true | Round-robin live rescan for flowers/tallgrass after chunk load |
+| `MaxFloraRescanColumnsPerTick` | int | 32 | Columns scanned per tick for cyclic flora discovery |
 
 ### Wild trees — aging & senescence
 
@@ -258,6 +271,10 @@ See [`PHASE6_SIMULATION.md`](PHASE6_SIMULATION.md).
 | `MaxSpreadCommitsPerTick` | int | 0 | Commits per tick (0 = `MaxReproduceAttemptsPerTick`) |
 | `MaxSpreadCommitChunksVisitedPerTick` | int | 0 | Commit pass chunks (0 = `MaxSpreadChunksVisitedPerTick`) |
 | `MaxSpreadCommitsPerChunkPerTick` | int | 0 | Commits per chunk (0 = `MaxSpreadAttemptsPerChunkPerTick`) |
+| `EnableBackgroundSpreadSolve` | bool | **true** | Score spread candidates on worker from main-thread env snapshots; commit via `PendingSpreadQueue`. Requires `EnableTwoPhaseSpreadPlacement`. Terrestrial meadow, rhizome/surface mat, water crowfoot — not vines or mycelium network |
+| `SpreadWorkerCount` | int | 0 | Spread scoring worker threads (0 = half CPU cores, max 8) |
+
+See [`PHASE6_SIMULATION.md`](PHASE6_SIMULATION.md) §6.8–§6.12. Registration pipeline: [`BACKGROUND_REGISTRATION.md`](BACKGROUND_REGISTRATION.md).
 
 ### Registration & performance
 
@@ -275,8 +292,10 @@ See [`PHASE6_SIMULATION.md`](PHASE6_SIMULATION.md).
 | `BurstRegistrationBudgetMs` | int | 80 | Ms budget to finish one burst chunk on load |
 | `MaxBurstRegistrationsPerChunk` | int | 4096 | Max registrations per burst chunk completion |
 | `MaxRegistryAppliesPerTick` | int | 512 | Paced `RegisterReproducer` applies per chunk-scan tick |
+| `MaxRegistryAppliesPerChunkPerTick` | int | 256 | Max registry inserts from one chunk per drain pass (fairness cap within a tick) |
 | `MaxPriorityRegistryAppliesPerTick` | int | 2048 | Extra applies for player-vicinity chunks |
 | `EnableBackgroundRegistrationScan` | bool | true | Classify columns on worker from main-thread snapshot |
+| `RegistrationWorkerCount` | int | 0 | Registration classify workers (0 = half CPU cores, max 8) |
 | `MaxRegistrationSnapshotCellsPerTick` | int | 8192 | Block ids copied to snapshot per main tick |
 | `TickBudgetMs` | int | 30 | Default ms cap per reproduce tick (0 = unlimited) |
 | `SpreadBudgetMs` | int | 30 | Spread cap (0 = `TickBudgetMs`) |
@@ -290,7 +309,7 @@ See [`PHASE6_SIMULATION.md`](PHASE6_SIMULATION.md).
 | `PlayerActivationRadiusBlocks` | int | 192 | Radius for the two flags above |
 | `EnableReproduceTickProfiling` | bool | false | Log phase timings when registry is large |
 | `ReproduceTickProfilingMinRegistry` | int | 2000 | Min registry size before profiling logs |
-| `ReproduceTickProfilingIntervalMs` | int | 30000 | Min ms between profiling log lines |
+| `ReproduceTickProfilingIntervalMs` | int | 30000 | Min ms between profiling log emits (two lines: phase timings + spread/worker stats) |
 | `VerboseLogging` | bool | false | Master switch for Notification/Warning diagnostics |
 | `ReproduceDebug` | bool | false | Log spread attempts (use with `VerboseLogging` for tuning) |
 
